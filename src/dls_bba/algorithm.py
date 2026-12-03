@@ -1,11 +1,11 @@
 import logging as log
 import os
 from abc import ABC, abstractmethod
+from asyncio import Event, sleep
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from cothread import Sleep, cothread
 from cothread.catools import caput
 from pytac.element import EpicsElement
 
@@ -31,8 +31,8 @@ class Algorithm(ABC):
             machine: The machine object.
         """
         self._machine = machine
-        self._pause_event = cothread.Event()
-        self._stop_event = cothread.Event()
+        self._pause_event = Event()
+        self._stop_event = Event()
 
     @abstractmethod
     def run(self, component_pair: list[Components]) -> RawData | None:
@@ -59,26 +59,25 @@ class Algorithm(ABC):
         pass
 
     def pause_run(self) -> None:
-        self._pause_event.Signal("pause")
+        self._pause_event.set()
 
     def resume_run(self) -> None:
-        self._pause_event.Signal("resume")
+        self._pause_event.clear()
 
     def stop_run(self) -> None:
-        self._stop_event.Signal()
+        self._stop_event.set()
 
-    def _check_and_wait_pause_status(self) -> None:
+    async def _check_and_wait_pause_status(self) -> None:
         """Check if the pause event has been triggered.
 
         If it has not been triggered, then immediately return. If it has been triggered,
-        then wait until it is triggered again but with the 'resume' state string.
+        then wait until it has been cleared.
         """
-        if self._pause_event:
+        if self._pause_event.is_set():
             log.info("Algorithm paused")
-            state = self._pause_event.Wait()
-            while state != "resume":
-                state = self._pause_event.Wait()
-                log.info("Algorithm resumed")
+            while self._pause_event.is_set():
+                await sleep(0.1)
+            log.info("Algorithm resumed")
 
     def _check_stop_status(self) -> bool:
         """Check if the stop event has been triggered.
@@ -86,7 +85,7 @@ class Algorithm(ABC):
         Returns:
             True if the event is set, false if not.
         """
-        return bool(self._stop_event)
+        return self._stop_event.is_set()
 
     def calculate_quad_setpoints(
         self, quadrupole: EpicsElement

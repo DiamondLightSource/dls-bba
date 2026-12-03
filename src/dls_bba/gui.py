@@ -73,14 +73,15 @@ class Ticker:
             progress: A function that handles the progress fraction.
         """
         self.__worker: Worker | None = None
-        self.__action = cothread.Event()
+        self.__action_event = Event()
+        self.__action_value: str | None = None
         self.__on_update = on_update
         self.__progress = progress
         self.__state = "Idle"
         self.__manual_stop = False
         cothread.Spawn(self.__ticker)
 
-    def __do_tick(self) -> None:
+    async def __do_tick(self) -> None:
         """Complete ticks for the duration of the process."""
         if self.__worker is None:
             return
@@ -92,8 +93,8 @@ class Ticker:
 
         action = "run"
         while action != "stop" and fraction > 0:
-            if self.__action:
-                action = self.__action.Wait()
+            if self.__action_event.is_set():
+                action = await self.wait_for_action_event()
 
             if action == "run":
                 fraction = self.__worker.work()
@@ -107,12 +108,12 @@ class Ticker:
 
         self.__set_state("Idle")
 
-    def __ticker(self) -> None:
+    async def __ticker(self) -> None:
         """The individual ticks for the BBA process."""
         while True:
             action = ""
             while action != "run":
-                action = self.__action.Wait()
+                action = await self.wait_for_action_event()
 
             if self.__worker is None:
                 return
@@ -131,10 +132,21 @@ class Ticker:
         self.__state = state
         self.__on_update(old_state, state)
 
+    async def wait_for_action_event(self) -> str:
+        """Wait for an action event to be set and return the action value."""
+        await self.__action_event.wait()
+        action = self.__action_value
+        self.__action_event.clear()
+        return action
+
+    def signal_action(self, action: str) -> None:
+        """Raise an action with an action state."""
+        self.__action_value = action
+        self.__action_event.set()
     def start_ticker(self, worker: Worker) -> None:
         """Start the ticker."""
         self.__worker = worker
-        self.__action.Signal("run")
+        self.signal_action("run")
 
     def pause_resume_ticker(self) -> None:
         """Pause/resume the ticker."""
@@ -156,7 +168,7 @@ class Ticker:
         # We must send the action signal first otherwise the worker may return and
         # unblock the __do_tick(). This will trigger the next worker.work to start
         # when we should be exiting the while loop in __do_tick().
-        self.__action.Signal("stop")
+        self.signal_action("stop")
 
         if manual_stop:
             self.__manual_stop = True
