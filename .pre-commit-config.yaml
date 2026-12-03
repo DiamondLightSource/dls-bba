@@ -31,6 +31,13 @@ repos:
         entry: uv sync
         files: ^(uv\.lock|pyproject\.toml)$
 
+      - id: pyside6-uic
+        name: Generate fbba_gui Qt UI module
+        entry: pyside6-uic src/dls_bba/fbba_gui.ui -o src/dls_bba/fbba_gui.py
+        language: system
+        files: ^src/dls_bba/fbba_gui\.ui$
+        pass_filenames: false
+
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:
