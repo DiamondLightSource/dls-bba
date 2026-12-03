@@ -14,17 +14,13 @@ classifiers = [
 description = "Fast & Slow BBA (Beam Based Alignment) Python tools."
 dependencies = [
     "cothread>=2.18.3",
+    "aioca",
+    "pyside6",
     "epicscorelibs",
     "fa-archiver>=1.1.0",
     "matplotlib",
     "numpy>=1.21",
     "pytac>=2.0.0",
-    # pyqt6 versions are pinned because later versions do not
-    # have a source distribution for the linux platform on
-    # our Diamond workstations.
-    "PyQt6==6.4.1",
-    "PyQt6-Qt6==6.4.2",
-    "PyQt6-sip==13.4.1",
     "scipy",
     "setuptools>=70.1",
     "typing_extensions",
@@ -52,6 +48,7 @@ dev = [
     "tox-uv",
     "types-mock",
     "uv>=0.13.5",
+    "pytest-asyncio",
 ]
 
 [project.scripts]
