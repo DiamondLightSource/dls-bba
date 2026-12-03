@@ -7,7 +7,9 @@ name = "dls-bba"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: Apache Software License",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 description = "Fast & Slow BBA (Beam Based Alignment) Python tools."
 dependencies = [
@@ -16,7 +18,7 @@ dependencies = [
     "fa-archiver>=1.1.0",
     "matplotlib",
     "numpy>=1.21",
-    "pytac>=0.6.0",
+    "pytac>=2.0.0",
     # pyqt6 versions are pinned because later versions do not
     # have a source distribution for the linux platform on
     # our Diamond workstations.
@@ -31,7 +33,7 @@ dependencies = [
 dynamic = ["version"]
 license.file = "LICENSE"
 readme = "README.md"
-requires-python = "~=3.10.0" # cothread is broken on python3.11 and later
+requires-python = ">=3.11"
 
 [dependency-groups]
 dev = [

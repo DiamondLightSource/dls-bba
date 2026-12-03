@@ -14,7 +14,7 @@ import pytac
 from cothread import Sleep
 from cothread.catools import ca_nothing, caget, caput
 from pytac import load_csv
-from pytac.cothread_cs import ControlSystemException, CothreadControlSystem
+from pytac.aioca_cs import AiocaControlSystem, ControlSystemException
 from pytac.element import EpicsElement
 from scipy.io import loadmat
 
@@ -143,11 +143,11 @@ class Machine:
             InvalidRingmodeError: If the ringmode does not exist in pytac.
         """
         ringmode = self.config["RINGMODE"]
-        ccs_timeout = self.config["COTHREAD_CONTROL_SYSTEM_TIMEOUT"]
-        ccs_wait = self.config["COTHREAD_CONTROL_SYSTEM_WAIT_FLAG"]
+        cs_timeout = self.config["CONTROL_SYSTEM_TIMEOUT"]
+        cs_wait = self.config["CONTROL_SYSTEM_WAIT_FLAG"]
         default_units = self.config["UNITS"]
 
-        _cs = CothreadControlSystem(timeout=ccs_timeout, wait=ccs_wait)
+        _cs = AiocaControlSystem(timeout=cs_timeout, wait=cs_wait)
         try:
             self._lattice = load_csv.load(ringmode, _cs)
             if default_units is not None:
