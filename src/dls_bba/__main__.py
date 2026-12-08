@@ -1,8 +1,12 @@
 """Interface for ``python -m dls_bba``."""
 
+import asyncio
 import json
 import sys
 from argparse import ArgumentParser, Namespace
+
+from PySide6 import QtAsyncio
+from PySide6.QtWidgets import QApplication
 
 from dls_bba.common import ALGORITHMS, apply_folder, apply_offsets_files, apply_single
 from dls_bba.gui import start_gui
@@ -151,7 +155,7 @@ def parse_arguments(argv: list[str] | None = None) -> Namespace:
     return args
 
 
-def sort_elements(args) -> list[str]:
+async def sort_elements(args) -> list[str]:
     """Return the elements selected from the argparser.
 
     Args:
@@ -164,7 +168,7 @@ def sort_elements(args) -> list[str]:
     if args.additional_config is not None:
         assert all(isinstance(key, str) for key in args.additional_config.keys())
 
-    machine = Machine(args.config_files, args.additional_config)
+    machine = await Machine.create(args.config_files, args.additional_config)
     elements: list[str] = []
 
     if args.wholemachine:
@@ -198,11 +202,11 @@ def sort_elements(args) -> list[str]:
     return elements
 
 
-def main(args: Namespace | None = None) -> None:
+async def main(args: Namespace | None = None) -> None:
     """The main CLI entrypoint for the BBA package."""
     args = parse_arguments()
     if args.command == "info":
-        elements = sort_elements(args)
+        elements = await sort_elements(args)
         print(elements)
 
     elif args.command == "run":
@@ -213,8 +217,8 @@ def main(args: Namespace | None = None) -> None:
                 f"Invalid algorithm '{args.algorithm}' please try one of "
                 f"{ALGORITHMS.keys()}"
             )
-        elements = sort_elements(args)
-        worker = Worker(
+        elements = await sort_elements(args)
+        worker = await Worker.create(
             args.algorithm,
             elements,
             ask_question,
@@ -222,25 +226,29 @@ def main(args: Namespace | None = None) -> None:
             extra_config_files=args.config_files,
             additional_options=args.additional_config,
         )
-        run_worker(worker)
+        await run_worker(worker)
 
     elif args.command == "plot":
         if args.quadcenter:
-            machine = Machine(args.config_files, args.additional_config)
+            machine = await Machine.create(args.config_files, args.additional_config)
             bowtie_plot(args.filepath, True)
         if args.difference:
-            machine = Machine(args.config_files, args.additional_config)
+            machine = await Machine.create(args.config_files, args.additional_config)
             bba_offsets_folder(machine, args.filepath, True)
 
     elif args.command == "apply":
         if args.offsets:
-            apply_offsets_files(
+            await apply_offsets_files(
                 args.load, None, args.config_files, args.additional_config
             )
         if args.single:
-            apply_single(args.load, None, args.config_files, args.additional_config)
+            await apply_single(
+                args.load, None, args.config_files, args.additional_config
+            )
         if args.multiple:
-            apply_folder(args.load, None, args.config_files, args.additional_config)
+            await apply_folder(
+                args.load, None, args.config_files, args.additional_config
+            )
 
 
 def parse_gui_arguments(args=None) -> None:
@@ -253,8 +261,9 @@ def parse_gui_arguments(args=None) -> None:
 def gui_main() -> None:
     """The main GUI entrypoint for the BBA package."""
     parse_gui_arguments()
-    start_gui()
+    QApplication([])
+    QtAsyncio.run(start_gui())
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

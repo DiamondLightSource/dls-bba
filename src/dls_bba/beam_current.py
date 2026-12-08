@@ -23,29 +23,29 @@ class BeamCurrentCheck:
         await self._store_initial_current()
         return self
 
-    def _store_initial_current(self) -> None:
+    async def _store_initial_current(self) -> None:
         """Store the initial beam current."""
-        self._initial_current = self._machine.get_beam_current()
+        self._initial_current = await self._machine.get_beam_current()
         msg = f"Stored Starting Beam Current: {self._initial_current}"
         log.debug(msg)
 
-    def check_beam_not_decayed(self) -> bool:
+    async def check_beam_not_decayed(self) -> bool:
         """Check that the beam current has not decayed below the minimum current.
 
         Returns:
             True if beam has not dropped below the minimum current, False if it has.
         """
         min_current = self._machine.config["MIN_CURRENT"]
-        current_current = self._machine.get_beam_current()
+        current_current = await self._machine.get_beam_current()
         log.debug(f"Current: {current_current}; Decay limit: {min_current}")
 
         if current_current < min_current:
-            self.topup_beam(min_current)
+            await self.topup_beam(min_current)
             return False
 
         return True
 
-    def check_beam_not_dropped(self) -> bool:
+    async def check_beam_not_dropped(self) -> bool:
         """Check that the beam current has not dropped below the warning current drop.
 
         Returns:
@@ -53,7 +53,7 @@ class BeamCurrentCheck:
         """
         warning_current_drop = self._machine.config["WARNING_CURRENT_DROP"]
         critical_current_drop = self._machine.config["CRITICAL_CURRENT_DROP"]
-        current_current = self._machine.get_beam_current()
+        current_current = await self._machine.get_beam_current()
         change_in_current = self._initial_current - current_current
         log.debug(f"Change in current: {change_in_current}")
 
@@ -63,18 +63,18 @@ class BeamCurrentCheck:
             raise LowCurrentError(msg)
 
         elif change_in_current > warning_current_drop:
-            self.topup_beam(self._initial_current)
+            await self.topup_beam(self._initial_current)
             return False
 
         return True
 
-    def topup_beam(self, minimum_topup: float) -> None:
+    async def topup_beam(self, minimum_topup: float) -> None:
         """Prompt the user to topup the beam current.
 
         Args:
             minimum_topup: The minimum current (mA) to top-up to.
         """
-        start_current = self._machine.get_beam_current()
+        start_current = await self._machine.get_beam_current()
 
         while True:
             log.error(f"Please topup current to > {minimum_topup}mA.")
@@ -84,7 +84,7 @@ class BeamCurrentCheck:
             )
 
             if response:
-                current = self._machine.get_beam_current()
+                current = await self._machine.get_beam_current()
                 if current > start_current:
                     break
 
@@ -93,4 +93,4 @@ class BeamCurrentCheck:
                 log.critical(msg)
                 raise LowCurrentError(msg)
 
-        self._machine.check_feedbacks()
+        await self._machine.check_feedbacks()

@@ -42,7 +42,7 @@ def setup_folders_and_logger(
     return bba_folderpath
 
 
-def apply_offsets_files(
+async def apply_offsets_files(
     filepath: str,
     machine: Machine | None = None,
     config_files: list[Any] | None = None,
@@ -57,13 +57,13 @@ def apply_offsets_files(
         additional_config: Dictionary of configuration overrides.
     """
     if machine is None:
-        machine = Machine(config_files, additional_config)
+        machine = await Machine.create(config_files, additional_config)
     dirname = os.path.dirname(filepath)
     filename = os.path.basename(filepath)
-    machine.restore_offsets(dirname, [filename])
+    await machine.restore_offsets(dirname, [filename])
 
 
-def apply_single(
+async def apply_single(
     filepath: str,
     machine: Machine | None = None,
     config_files: list[Any] | None = None,
@@ -78,13 +78,13 @@ def apply_single(
         additional_config: Dictionary of configuration overrides.
     """
     if machine is None:
-        machine = Machine(config_files, additional_config)
+        machine = await Machine.create(config_files, additional_config)
     results_file = FullResults.from_file(filepath)
     algorithm = FastBBA(machine)
-    algorithm.apply_bba_offsets(results_file.bpm_offsets)
+    await algorithm.apply_bba_offsets(results_file.bpm_offsets)
 
 
-def apply_folder(
+async def apply_folder(
     folderpath: str,
     machine: Machine | None = None,
     config_files: list[Any] | None = None,
@@ -99,7 +99,7 @@ def apply_folder(
         additional_config: Dictionary of configuration overrides.
     """
     if machine is None:
-        machine = Machine(config_files, additional_config)
+        machine = await Machine.create(config_files, additional_config)
 
     good_files = []
     for file in os.listdir(folderpath):
@@ -113,10 +113,10 @@ def apply_folder(
         offsets_dict.update(results.bpm_offsets.items())
 
     algorithm = FastBBA(machine)
-    algorithm.apply_bba_offsets(offsets_dict)
+    await algorithm.apply_bba_offsets(offsets_dict)
 
 
-def analyse_folder(folderpath: str):
+async def analyse_folder(folderpath: str):
     """Re-analyse all rawData files in the supplied directory and generate
     fresh .mat and .txt results files.
 
@@ -135,7 +135,7 @@ def analyse_folder(folderpath: str):
     try:
         full_results_list = []
         for raw_data in raw_data_list:
-            machine = Machine(overrides=raw_data.metadata)
+            machine = await Machine.create(overrides=raw_data.metadata)
             method = ALGORITHMS[raw_data.metadata["method"]](machine)
             full_results = method.analyse(raw_data)
             full_results.save(folderpath)

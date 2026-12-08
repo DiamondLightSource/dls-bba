@@ -6,15 +6,27 @@ from typing import Any
 from dls_bba.algorithm import Algorithm
 from dls_bba.beam_current import BeamCurrentCheck
 from dls_bba.common import ALGORITHMS, setup_folders_and_logger
-from dls_bba.components import get_component_pairs
+from dls_bba.components import Components, get_component_pairs
 from dls_bba.datatypes import FullResults
 from dls_bba.excite import cancel_all_oscillations
-from dls_bba.machine import Machine
+from dls_bba.machine import Configuration, Machine
 
 
 class Worker:
-    def __init__(
-        self,
+    machine: Machine
+    full_save_location: str
+    components_pairs: list[list[Components]]
+    starting_length: int
+    algorithm: Algorithm
+    question_callback: bool
+    save_rawdata: Configuration
+    save_results: Configuration
+    results_list: list[FullResults]
+    beam_current_decay: BeamCurrentCheck | None
+
+    @classmethod
+    async def create(
+        cls,
         method: str,
         elements: list[str],
         question_callback: Callable[[str], bool],
@@ -36,17 +48,18 @@ class Worker:
             extra_config_files: List of extra configuration files to load.
             additional_options: Dictionary of configuration overrides.
         """
+        self = cls()
         if machine is not None:
-            machine.update_config(extra_config_files, additional_options)
+            await machine.update_config(extra_config_files, additional_options)
             self.machine = machine
         else:
-            self.machine = Machine(extra_config_files, additional_options)
+            self.machine = await Machine.create(extra_config_files, additional_options)
 
         if folder_path is None:
             folder_path = self.machine.config["SAVE_LOCATION"]
 
         self.full_save_location = setup_folders_and_logger(method, folder_path, logger)
-        self.machine.update_config(
+        await self.machine.update_config(
             config_override_dict={"FULL_SAVE_LOCATION": self.full_save_location}
         )
 
@@ -59,24 +72,27 @@ class Worker:
                 f"{list(ALGORITHMS.keys())}"
             )
         else:
-            self.algorithm: Algorithm = ALGORITHMS[method](self.machine)
+            self.algorithm = ALGORITHMS[method](self.machine)
         self.question_callback = question_callback
         self.save_rawdata = self.machine.config["SAVE_RAWDATA"]
         self.save_results = self.machine.config["SAVE_RESULTS"]
-        self.results_list: list[FullResults] = []
-        self.beam_current_decay: BeamCurrentCheck | None = None
+        self.results_list = []
+        self.beam_current_decay = None
         log.debug("Worker initialised")
+        return self
 
-    def start(self) -> None:
+    async def start(self) -> None:
         """Start the BBA process."""
         log.debug("Worker Start Started.")
-        self.machine.check_feedbacks()
-        self.machine.save_and_zero_offsets(self.full_save_location)
-        self.beam_current_decay = BeamCurrentCheck(self.machine, self.question_callback)
-        self.beam_current_decay.check_beam_not_decayed()
+        await self.machine.check_feedbacks()
+        await self.machine.save_and_zero_offsets(self.full_save_location)
+        self.beam_current_decay = await BeamCurrentCheck.create(
+            self.machine, self.question_callback
+        )
+        await self.beam_current_decay.check_beam_not_decayed()
         log.debug("Worker Start Finished.")
 
-    def work(self) -> float:
+    async def work(self) -> float:
         """Complete an iteration of the BBA process.
 
         Returns:
@@ -88,13 +104,15 @@ class Worker:
         log.debug("Work start")
         pair = self.components_pairs.pop(0)
 
-        beam_current_drop = BeamCurrentCheck(self.machine, self.question_callback)
+        beam_current_drop = await BeamCurrentCheck.create(
+            self.machine, self.question_callback
+        )
 
         while True:
-            self.machine.check_feedbacks()
-            rawdata = self.algorithm.run(pair)
+            await self.machine.check_feedbacks()
+            rawdata = await self.algorithm.run(pair)
 
-            if beam_current_drop.check_beam_not_dropped():
+            if await beam_current_drop.check_beam_not_dropped():
                 break
 
         if rawdata is not None:
@@ -107,12 +125,12 @@ class Worker:
             self.results_list.append(results)
 
         assert self.beam_current_decay is not None
-        self.beam_current_decay.check_beam_not_decayed()
+        await self.beam_current_decay.check_beam_not_decayed()
 
         log.debug("Work end")
         return len(self.components_pairs) / self.starting_length
 
-    def finish(self, manual_stop: bool = False) -> None:
+    async def finish(self, manual_stop: bool = False) -> None:
         """The process is finished.
 
         Args:
@@ -122,21 +140,21 @@ class Worker:
 
         log.debug("Finishing")
         if not manual_stop and self.results_list:
-            self.algorithm.use_bba_offsets(
+            await self.algorithm.use_bba_offsets(
                 self.results_list, self.full_save_location, self.question_callback
             )
-        cancel_all_oscillations(self.machine.config)
-        self.machine.restore_offsets(self.full_save_location)
+        await cancel_all_oscillations(self.machine.config)
+        await self.machine.restore_offsets(self.full_save_location)
         log.debug("Finished")
 
-    def forced_finish(self) -> None:
+    async def forced_finish(self) -> None:
         """The process is finished (forced/unexpected)."""
         log.debug("Forced finish")
         self.algorithm.reformat_and_save_offsets(
             self.results_list, self.full_save_location
         )
-        cancel_all_oscillations(self.machine.config)
-        self.machine.restore_offsets(self.full_save_location)
+        await cancel_all_oscillations(self.machine.config)
+        await self.machine.restore_offsets(self.full_save_location)
         log.debug("Forced finish finished")
 
     def pause_worker(self) -> None:
@@ -158,22 +176,22 @@ def show_progress(left: float) -> None:
     log.info(f"{100 * left:.2f}% left")
 
 
-def run_worker(worker: Worker) -> None:
+async def run_worker(worker: Worker) -> None:
     """Run the BBA.
 
     args:
         worker: The worker to run BBA from.
     """
     try:
-        worker.start()
+        await worker.start()
         fraction: float = 1.0
         while fraction > 0:
-            fraction = worker.work()
+            fraction = await worker.work()
             show_progress(fraction)
-        worker.finish()
+        await worker.finish()
     except Exception:
         traceback.print_exc()
-        worker.forced_finish()
+        await worker.forced_finish()
 
 
 def ask_question(msg: str) -> bool:

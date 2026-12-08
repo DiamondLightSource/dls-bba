@@ -1,9 +1,9 @@
 import logging as log
+from asyncio import sleep
 from math import floor
 from typing import Any
 
 import numpy as np
-from cothread import Sleep
 
 from dls_bba.algorithm import Algorithm
 from dls_bba.components import Components
@@ -29,7 +29,7 @@ class SlowBBA(Algorithm):
         """
         super().__init__(machine)
 
-    def run(self, components_pair: list[Components]) -> RawData | None:
+    async def run(self, components_pair: list[Components]) -> RawData | None:
         """The Slow BBA Process.
 
         Args:
@@ -44,7 +44,7 @@ class SlowBBA(Algorithm):
         metadata.update(config)
         metadata["method"] = "SlowBBA"
         metadata["isotime"] = get_isotime()
-        metadata["enabled_bpms"] = self._machine.get_enabled_bpms()
+        metadata["enabled_bpms"] = await self._machine.get_enabled_bpms()
         number_of_bpms = len(metadata["enabled_bpms"])
         # NOTE: This should probably be calculated properly, but even in getsigma.m it
         # just sets them all to 1e-4 when it fails to find the file that it's supposed
@@ -59,7 +59,7 @@ class SlowBBA(Algorithm):
             for quadrupole, quad_name in zip(
                 components.quadrupoles, components.quadrupoles_names, strict=True
             ):
-                self._check_and_wait_pause_status()
+                await self._check_and_wait_pause_status()
                 if self._check_stop_status():
                     return None
 
@@ -70,8 +70,10 @@ class SlowBBA(Algorithm):
                     quad_low,
                     quad_sp,
                     quad_step,
-                ) = self.calculate_quad_setpoints(quadrupole)
-                corrector_step_list = self.get_slow_bba_corrector_steps(components)
+                ) = await self.calculate_quad_setpoints(quadrupole)
+                corrector_step_list = await self.get_slow_bba_corrector_steps(
+                    components
+                )
                 metadata[f"{quad_name.replace('-', '_')}__{components.axis}"] = {
                     "components": components.as_dict(),
                     "quad_start_high_low_sp": [
@@ -89,27 +91,35 @@ class SlowBBA(Algorithm):
                 }
 
                 for index, corrector_step in enumerate(corrector_step_list):
-                    self._machine.set_corrector_setpoint(components, corrector_step)
+                    await self._machine.set_corrector_setpoint(
+                        components, corrector_step
+                    )
                     # Always overshoot the high quad step and work down and keep
                     # direction consistent to mitigate unwanted hysteresis effects.
                     # FYI correctors are significantly less prone to hysteresis effects.
-                    self._machine.set_quad_setpoint(quadrupole, quad_start, True)
+                    await self._machine.set_quad_setpoint(quadrupole, quad_start, True)
 
                     for quad_movement, quad_value in [
                         ("High", quad_high),
                         ("Low", quad_low),
                     ]:
                         log.info(f"Quadrupole to {quad_movement} Setpoint")
-                        self._machine.set_quad_setpoint(quadrupole, quad_value, True)
-                        if "SR02" in quad_name:
-                            Sleep(1)  # Give Cell 2 DDBA magnets more time to ramp.
-                        plane_data[quad_movement][index] = self._machine.measure_bpms(
-                            components.axis
+                        await self._machine.set_quad_setpoint(
+                            quadrupole, quad_value, True
                         )
+                        if "SR02" in quad_name:
+                            await sleep(
+                                1
+                            )  # Give Cell 2 DDBA magnets more time to ramp.
+                        plane_data[quad_movement][
+                            index
+                        ] = await self._machine.measure_bpms(components.axis)
                 # Reset quad and corrector once finished.
                 log.info("Reset Quadrupole Setpoint")
-                self._machine.set_quad_setpoint(quadrupole, quad_sp, True)
-                self._machine.set_corrector_setpoint(components, corrector_step_list[2])
+                await self._machine.set_quad_setpoint(quadrupole, quad_sp, True)
+                await self._machine.set_corrector_setpoint(
+                    components, corrector_step_list[2]
+                )
                 # Save the raw data that we've measured
                 if quad_name not in rawdata.keys():
                     rawdata[quad_name] = OscillationPlane()
@@ -117,12 +127,12 @@ class SlowBBA(Algorithm):
                     plane_data["High"], plane_data["Low"]
                 )
             # run feedbacks after each axis.
-            self._machine.check_feedbacks()
+            await self._machine.check_feedbacks()
 
         # Saving x and y in one file, as you cannot do just one axis.
         return RawData(rawdata, metadata)
 
-    def get_slow_bba_corrector_steps(self, components: Components) -> list[float]:
+    async def get_slow_bba_corrector_steps(self, components: Components) -> list[float]:
         """Get the corrector steps for the slow BBA.
 
         Args:
@@ -132,7 +142,7 @@ class SlowBBA(Algorithm):
             The corrector steps in a list. Where s is the setpoint and k is the kick.
             [s + k, s + (k / 2), s, s - (k / 2), s - k]
         """
-        setpoint = self._machine.get_corrector_setpoint(components)
+        setpoint = await self._machine.get_corrector_setpoint(components)
         step = self._machine.corrector_kick(components)
         corrector_steps = [
             setpoint + step,

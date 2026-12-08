@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from cothread.catools import caput
+from aioca import caput
 from pytac.element import EpicsElement
 
 from dls_bba.components import Components
@@ -35,7 +35,7 @@ class Algorithm(ABC):
         self._stop_event = Event()
 
     @abstractmethod
-    def run(self, component_pair: list[Components]) -> RawData | None:
+    async def run(self, component_pair: list[Components]) -> RawData | None:
         """Runs the algorithm.
 
         Args:
@@ -87,7 +87,7 @@ class Algorithm(ABC):
         """
         return self._stop_event.is_set()
 
-    def calculate_quad_setpoints(
+    async def calculate_quad_setpoints(
         self, quadrupole: EpicsElement
     ) -> tuple[float, float, float, float, float]:
         """Calculates the quadrupole setpoints.
@@ -100,7 +100,7 @@ class Algorithm(ABC):
         """
         quad_step_percent = self._machine.config["QUADRUPOLE_STEP_PERCENT"] * 1e-2
 
-        quad_setpoint = self._machine.get_quad_setpoint(quadrupole)
+        quad_setpoint = await self._machine.get_quad_setpoint(quadrupole)
         quad_step = quad_setpoint * quad_step_percent
         quad_start_high = quad_setpoint + (2 * quad_step)
         quad_high = quad_setpoint + quad_step
@@ -178,7 +178,7 @@ class Algorithm(ABC):
         self._save_bba_offsets(offsets_dict, save_location)
         return offsets_dict
 
-    def use_bba_offsets(
+    async def use_bba_offsets(
         self,
         results_list: list[FullResults],
         save_location: str,
@@ -199,8 +199,8 @@ class Algorithm(ABC):
             self._machine.config["SAVE_PLOTS"],
         )
         if question_callback("Apply these BBA offsets? (y / n) :"):
-            self.apply_bba_offsets(offsets_dict)
-            self._machine.apply_feedbacks()
+            await self.apply_bba_offsets(offsets_dict)
+            await self._machine.apply_feedbacks()
 
     def _save_bba_offsets(
         self,
@@ -232,7 +232,7 @@ class Algorithm(ABC):
                     writer.write(line + "\n")
             writer.close()
 
-    def apply_bba_offsets(
+    async def apply_bba_offsets(
         self,
         offsets_dict: dict[str, OscillationPlane[BPMOffset]],
     ) -> None:
@@ -247,6 +247,6 @@ class Algorithm(ABC):
             for plane in ["x", "y"]:
                 pv_names.append(key + OFFSET_SUFFIXES["BBA"].format(axis=plane.upper()))
                 pv_values.append(value[plane].new_value)
-        caput(pv_names, pv_values, wait=True)
+        await caput(pv_names, pv_values, wait=True)
         log.info(f"{len(pv_names)} BBA Offsets Applied.")
-        Sleep(0.2)
+        await sleep(0.2)

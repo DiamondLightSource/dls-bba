@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from cothread.catools import caput
+from aioca import caput
 
 from dls_bba.components import Components
 from dls_bba.configuration import Configuration
@@ -128,7 +128,7 @@ class Excitation:
         self.iocs = machine.config["CORRECTOR_IOCS"]
 
 
-def excite(excitations: tuple[Excitation, ...]) -> None:
+async def excite(excitations: tuple[Excitation, ...]) -> None:
     """Completes caputs which will start the excitation.
 
     Args:
@@ -138,7 +138,7 @@ def excite(excitations: tuple[Excitation, ...]) -> None:
     iocs = excitations[0].iocs
 
     # Zero all timestamps
-    caput(
+    await caput(
         [f"{ioc}:EXCITE:START_TIMES" for ioc in iocs],
         [[0] * N] * len(iocs),
     )
@@ -175,10 +175,10 @@ def excite(excitations: tuple[Excitation, ...]) -> None:
         log.debug(f"{e.ioc}:EXCITE:TICKS[{index}] set to {e.count}")
 
     # caput the values
-    caput(*zip(*pvs.items(), strict=True), wait=True)
+    await caput(*zip(*pvs.items(), strict=True), wait=True)
 
     # Ensure all values are put, then reset the reset the IOCs
-    caput(
+    await caput(
         [f"{ioc}:EXCITE:PRIME" for ioc in iocs],
         1,
         wait=True,
@@ -186,7 +186,7 @@ def excite(excitations: tuple[Excitation, ...]) -> None:
     )
 
 
-def cancel_all_oscillations(config: Configuration) -> None:
+async def cancel_all_oscillations(config: Configuration) -> None:
     """Cancels all oscillations on all correctors IOCs.
 
     Args:
@@ -208,12 +208,12 @@ def cancel_all_oscillations(config: Configuration) -> None:
 
     # Ensure we wait for the caputs, this is essential as the configuration
     # PVs must be updated before we write to EXCITE:PRIME.
-    caput(*zip(*pvs.items(), strict=True), wait=True)
+    await caput(*zip(*pvs.items(), strict=True), wait=True)
 
     # Write to EXCITE:PRIME which causes the ioc to reset with our updated
     # configuration. Because we set the configuration options to 0, this results
     # in any ongoing or planned operations stopping.
-    caput(
+    await caput(
         [f"{ioc}:EXCITE:PRIME" for ioc in iocs],
         1,
         wait=True,

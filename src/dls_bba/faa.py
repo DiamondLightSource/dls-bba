@@ -1,6 +1,6 @@
 import logging as log
+from asyncio import create_task, sleep
 
-import cothread
 import numpy as np
 from fa.falib import connection, falib
 
@@ -93,9 +93,11 @@ class Buffer:
         self.dec = decimated
         self.server = falib.Server()
         self.complete = False
-        cothread.Spawn(self._fetch_data)
+        # _fetch_data calls functions from falib which uses cothread.
+        # This is not compatible with asyncio.
+        create_task(self._fetch_data())
 
-    def _fetch_data(self) -> None:
+    async def _fetch_data(self) -> None:
         """Fetch the data from the FA archiver.
 
         Keep fetching live data until the desired data is fetched.
@@ -130,14 +132,14 @@ class Buffer:
         else:
             return False
 
-    def get_data(self) -> np.ndarray:
+    async def get_data(self) -> np.ndarray:
         """Get the data from the buffer.
 
         Returns:
             The data.
         """
         while not self.complete:
-            cothread.Sleep(0.1)
+            await sleep(0.1)
         try:
             data = np.concatenate(self.cache)
             data_start = int(np.searchsorted(data[:, 0, 0], self.start))

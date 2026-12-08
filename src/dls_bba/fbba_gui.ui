@@ -1206,7 +1206,7 @@
            <string>EPICS Timeout [s]</string>
           </property>
          </widget>
-         <widget class="QCheckBox" name="config_ccs_wait">
+         <widget class="QCheckBox" name="config_cs_wait">
           <property name="geometry">
            <rect>
             <x>20</x>
@@ -1219,7 +1219,7 @@
            <string>Wait for setpoint confirmation</string>
           </property>
          </widget>
-         <widget class="QDoubleSpinBox" name="config_ccs_timeout">
+         <widget class="QDoubleSpinBox" name="config_cs_timeout">
           <property name="geometry">
            <rect>
             <x>20</x>

@@ -2,17 +2,16 @@ import json
 import logging as log
 import os
 import time
+from asyncio import sleep
 from collections import defaultdict
 from functools import wraps
 from subprocess import run
 from typing import Any
 
-import cothread
 import numpy as np
 import numpy.typing as npt
 import pytac
-from cothread import Sleep
-from cothread.catools import ca_nothing, caget, caput
+from aioca import CANothing, caget, caput
 from pytac import load_csv
 from pytac.aioca_cs import AiocaControlSystem, ControlSystemException
 from pytac.element import EpicsElement
@@ -51,17 +50,17 @@ DEFAULT_BBA_OFFSETS_FILENAME = "initial_bba_offsets.json"
 def _retry_command(num_tries, excp_type):
     def retry_outer(fn):
         @wraps(fn)
-        def retry_inner(*args, **kwargs):
+        async def retry_inner(*args, **kwargs):
             for attempt in range(1, num_tries + 1):
                 try:
-                    return fn(*args, **kwargs)
-                except (ca_nothing, ControlSystemException) as e:
+                    return await fn(*args, **kwargs)
+                except (CANothing, ControlSystemException) as e:
                     log.error(f"Failure no: {attempt} to run CA command:\n{e}")
                     if attempt == num_tries:
                         msg = f"Failed to run CA command {num_tries} times:\n{e}"
                         log.critical(msg)
                         raise excp_type(msg) from e
-                    cothread.Sleep(1)
+                    await sleep(1)
 
         return retry_inner
 
@@ -103,7 +102,7 @@ class Machine:
         if overrides is not None:
             self.config.update_config(overrides)
 
-    def update_config(
+    async def update_config(
         self,
         extra_config_files: list[Any] | None = None,
         config_override_dict: dict[str, Any] | None = None,
@@ -124,12 +123,12 @@ class Machine:
 
         if flag_files or flag_dict:
             log.debug("Major Config Change: Reloading Lattice")
-            self._load_lattice_and_ringmode_elements()
+            await self._load_lattice_and_ringmode_elements()
 
-    def _load_lattice_and_ringmode_elements(self) -> None:
+    async def _load_lattice_and_ringmode_elements(self) -> None:
         """Load the lattice and ringmode elements."""
         self._setup_pytac_lattice()
-        self._load_element_and_name_lists()
+        await self._load_element_and_name_lists()
         self._load_cell_dictionary_and_psps()
         self._load_b2q_q2b()
         self.slow_correctors = self._get_slow_correctors()
@@ -160,7 +159,7 @@ class Machine:
             log.critical(msg)
             raise InvalidRingmodeError(msg) from e
 
-    def _load_element_and_name_lists(self) -> None:
+    async def _load_element_and_name_lists(self) -> None:
         """Load the elements and names lists."""
 
         self.bpms: list[EpicsElement] = self._lattice.get_elements("BPM")
@@ -182,10 +181,10 @@ class Machine:
         ]
 
         self.fofb_disabled: dict[str, npt.NDArray[np.int_]] = {}
-        self.fofb_disabled["x"] = self._lattice.get_element_values(
+        self.fofb_disabled["x"] = await self._lattice.get_element_values(
             "BPM", "x_fofb_disabled", pytac.RB, dtype=int
         )
-        self.fofb_disabled["y"] = self._lattice.get_element_values(
+        self.fofb_disabled["y"] = await self._lattice.get_element_values(
             "BPM", "y_fofb_disabled", pytac.RB, dtype=int
         )
         self.fofb_disabled_indices: dict[str, list[int]] = {
@@ -193,7 +192,7 @@ class Machine:
             "y": np.nonzero(self.fofb_disabled["y"])[0].tolist(),
         }
         self.disabled_bpm_indices: list[int] = np.flatnonzero(
-            np.logical_not(self.get_enabled_bpms())
+            np.logical_not(await self.get_enabled_bpms())
         ).tolist()
 
         # Incompatability between pytaclattice and faa number of bpms.
@@ -301,16 +300,18 @@ class Machine:
             raise InvalidElementError(msg)
 
     @_retry_command(BPM_RETRIES, ChannelAccessError)  # BPM issues (OFL-256)
-    def get_enabled_bpms(self) -> list[int]:
+    async def get_enabled_bpms(self) -> list[int]:
         """Get the enabled status of the BPMs.
 
         Returns:
             List of enabled status of the BPMs, where 1 is enabled and 0 is disabled.
         """
-        return [int(x) for x in self._lattice.get_element_values("BPM", "enabled")]
+        return [
+            int(x) for x in await self._lattice.get_element_values("BPM", "enabled")
+        ]
 
     @_retry_command(BPM_RETRIES, ChannelAccessError)  # BPM issues (OFL-256)
-    def measure_bpms(self, axis: str) -> list[float]:
+    async def measure_bpms(self, axis: str) -> list[float]:
         """Measure the BPMs.
 
         Args:
@@ -321,7 +322,7 @@ class Machine:
         """
         return [
             float(x)
-            for x in self._lattice.get_element_values("BPM", f"{axis}", pytac.RB)
+            for x in await self._lattice.get_element_values("BPM", f"{axis}", pytac.RB)
         ]
 
     def get_element_from_name(self, name: str) -> EpicsElement:
@@ -430,13 +431,13 @@ class Machine:
         unit_conv = component.corrector.get_unitconv(component.kick)
         return unit_conv.convert(radian_kick, pytac.PHYS, pytac.ENG)
 
-    def get_beam_current(self) -> float:
+    async def get_beam_current(self) -> float:
         """Return the beam current.
 
         Returns:
             Beam current in mA.
         """
-        return float(self._lattice.get_value("beam_current"))
+        return float(await self._lattice.get_value("beam_current"))
 
     def _ask_user(self, msg: str) -> str:
         """Ask the user a question and return their response.
@@ -451,17 +452,17 @@ class Machine:
         log.debug(f"User Response: {response}")
         return response
 
-    def get_diagnostics(self) -> None:
+    async def get_diagnostics(self) -> None:
         """Get the values of the diagnostic PVs and log them."""
         diagnostics = self.config["DIAGNOSTICS"]
 
         for key, pv in diagnostics.items():
-            value = caget(pv)
+            value = await caget(pv)
             log.debug(key, value)
 
-        log.debug("BEAM_CURRENT", self.get_beam_current())
+        log.debug("BEAM_CURRENT", await self.get_beam_current())
 
-    def apply_feedbacks(self) -> None:
+    async def apply_feedbacks(self) -> None:
         """Apply the relevant feedbacks to the machine."""
         use_feedbacks = self.config["USE_FEEDBACKS"]
         use_fofb = self.config["FOFB_FEEDBACKS"]
@@ -470,15 +471,15 @@ class Machine:
             log.info("Applying feedbacks")
 
             if use_fofb:
-                self.max_orbit_too_big_for_fofb()
-                self.run_fofb()
+                await self.max_orbit_too_big_for_fofb()
+                await self.run_fofb()
 
             else:
-                self.run_sofb()
+                await self.run_sofb()
         else:
             log.warning("Orbit needs correction but feedbacks are disabled.")
 
-    def confirm_fofb_activation(self) -> None:
+    async def confirm_fofb_activation(self) -> None:
         """Confirm that the FOFB has activated correctly.
 
         Raises:
@@ -492,63 +493,63 @@ class Machine:
                 log.critical(msg)
                 raise FastOrbitFeedbackError(msg)
 
-            if caget(fofb_on_off) == 1:
+            if await caget(fofb_on_off) == 1:
                 break
-            Sleep(0.5)
+            await sleep(0.5)
             counter += 1
 
-    def max_orbit_too_big_for_fofb(self) -> None:
+    async def max_orbit_too_big_for_fofb(self) -> None:
         """Check if the maximum orbit is too large for FOFB and run SOFB if so."""
         fofb_max_orbit = self.config["FOFB_MAX_ORBIT_MICRONS"]
-        max_value = self.get_largest_orbit()
+        max_value = await self.get_largest_orbit()
         while max_value > fofb_max_orbit:
             log.warning("Orbit is too large for FOFB. Running SOFB.")
-            self.run_sofb()
-            max_value = self.get_largest_orbit()
+            await self.run_sofb()
+            max_value = await self.get_largest_orbit()
 
-    def run_sofb(self) -> None:
+    async def run_sofb(self) -> None:
         """Run SOFB and Tune feedbacks."""
         sofb_trigger = self.config["FEEDBACK_PVS"]["Slow_Orbit_Feedback"]
         tune_trigger = self.config["FEEDBACK_PVS"]["Tune_Feedback"]
         sofb_timeout = self.config["SOFB_TIMEOUT"]
         wait_time = self.config["FEEDBACK_WAIT_TIME"]
-        caput(sofb_trigger, 1, wait=True)
-        caput(tune_trigger, 1, wait=True)
-        self.wait_for_orbit_correction(sofb_timeout)
-        caput(tune_trigger, 0, wait=True)
-        caput(sofb_trigger, 0, wait=True)
-        Sleep(wait_time)
+        await caput(sofb_trigger, 1, wait=True)
+        await caput(tune_trigger, 1, wait=True)
+        await self.wait_for_orbit_correction(sofb_timeout)
+        await caput(tune_trigger, 0, wait=True)
+        await caput(sofb_trigger, 0, wait=True)
+        await sleep(wait_time)
 
-    def run_fofb(self) -> None:
+    async def run_fofb(self) -> None:
         """Run FOFB and Tune feedbacks."""
         tune_trigger = self.config["FEEDBACK_PVS"]["Tune_Feedback"]
         fofb_trigger = self.config["FOFB_EXECUTABLE_PATH"]
         fofb_timeout = self.config["FOFB_TIMEOUT"]
         wait_time = self.config["FEEDBACK_WAIT_TIME"]
         run(f"{fofb_trigger} start", check=True, shell=True)
-        caput(tune_trigger, 1, wait=True)
+        await caput(tune_trigger, 1, wait=True)
 
-        self.confirm_fofb_activation()
-        self.wait_for_orbit_correction(fofb_timeout)
+        await self.confirm_fofb_activation()
+        await self.wait_for_orbit_correction(fofb_timeout)
 
-        caput(tune_trigger, 0, wait=True)
+        await caput(tune_trigger, 0, wait=True)
         run(f"{fofb_trigger} stop", check=True, shell=True)
-        Sleep(wait_time)
+        await sleep(wait_time)
 
-    def wait_for_orbit_correction(self, timeout: float) -> None:
+    async def wait_for_orbit_correction(self, timeout: float) -> None:
         """Holds the program until the orbit is <= the max or the timeout is reached."""
 
         start_time = time.monotonic()
-        largest_orbit = self.get_largest_orbit()
+        largest_orbit = await self.get_largest_orbit()
         while time.monotonic() - start_time < timeout:
             if largest_orbit <= self.config["MAX_ORBIT_CORRECTION_MICRONS"]:
                 return
-            Sleep(0.1)
+            await sleep(0.1)
         log.warning(
             f"Skipping feedbacks, timeout reached. Max orbit: {largest_orbit:.2f}um"
         )
 
-    def check_feedbacks(self) -> None:
+    async def check_feedbacks(self) -> None:
         """Check if feedbacks are running and apply feedbacks if the orbit is too large.
 
         Raises:
@@ -558,26 +559,26 @@ class Machine:
         feedback_pvs = self.config["FEEDBACK_PVS"]
 
         for name, pv in feedback_pvs.items():
-            if caget(pv) != 0:
+            if await caget(pv) != 0:
                 msg = f"{name} unexpectly running."
                 log.critical(msg)
                 raise ActiveFeedbacksError(msg)
 
-        max_value = self.get_largest_orbit()
+        max_value = await self.get_largest_orbit()
 
         if max_value >= max_orbit:
             log.info(f"Orbit larger than {max_orbit} um.")
-            self.apply_feedbacks()
+            await self.apply_feedbacks()
 
-    def get_largest_orbit(self) -> float:
+    async def get_largest_orbit(self) -> float:
         """Return the largest orbit value in the machine.
         This does factor which BPMs are enabled and which are disabled.
 
         Returns:
             Largest orbit value in the machine in microns.
         """
-        bpm_values = self.measure_bpms("x") + self.measure_bpms("y")
-        enabled_bpms = self.get_enabled_bpms() + self.get_enabled_bpms()
+        bpm_values = await self.measure_bpms("x") + await self.measure_bpms("y")
+        enabled_bpms = await self.get_enabled_bpms() + await self.get_enabled_bpms()
         fofb_disabled_bpms = np.concatenate(
             (self.fofb_disabled["x"], self.fofb_disabled["y"])
         )
@@ -590,7 +591,7 @@ class Machine:
         return max_value * MM_MICRON_CONVERSION
 
     @staticmethod
-    def get_quad_setpoint(quadrupole: EpicsElement) -> float:
+    async def get_quad_setpoint(quadrupole: EpicsElement) -> float:
         """Get the quadrupole setpoint.
 
         Args:
@@ -599,32 +600,32 @@ class Machine:
         Returns:
             Quadrupole setpoint in A.
         """
-        value = float(quadrupole.get_value("b1"))
+        value = float(await quadrupole.get_value("b1"))
         log.debug(f"Quadrupole get value: {value}")
         return value
 
     @staticmethod
-    def set_quad_setpoint(
-        quadrupole: EpicsElement, value: float | int, sleep: bool = False
+    async def set_quad_setpoint(
+        quadrupole: EpicsElement, value: float | int, to_sleep: bool = False
     ) -> None:
         """Set the quadrupole setpoint.
 
         Args:
             quadrupole: Quadrupole to set the setpoint of.
             value: Value to set the quadrupole to.
-            sleep: Whether to sleep after setting the quadrupole.
+            to_sleep: Whether to sleep after setting the quadrupole.
         """
-        quadrupole.set_value("b1", value)
-        if sleep:
+        await quadrupole.set_value("b1", value)
+        if to_sleep:
             # TODO: revisit using a dynamic formula with Rick
             # Old formula: duration = (starting current - value) / QUAD_SLEW_RATE / 2
             duration = 0.88
             log.debug(f"Sleeping for {duration:.2f}s")
-            Sleep(duration)
+            await sleep(duration)
         log.debug(f"Quadrupole set value: {value}")
 
     @staticmethod
-    def get_corrector_setpoint(components: Components) -> float:
+    async def get_corrector_setpoint(components: Components) -> float:
         """Get the corrector setpoint.
 
         Args:
@@ -633,22 +634,24 @@ class Machine:
         Returns:
             Corrector setpoint in A.
         """
-        value = float(components.corrector.get_value(components.kick))
+        value = float(await components.corrector.get_value(components.kick))
         log.debug(f"Corrector {components.corrector_name} get value: {value}")
         return value
 
     @staticmethod
-    def set_corrector_setpoint(components: Components, value: float | int) -> None:
+    async def set_corrector_setpoint(
+        components: Components, value: float | int
+    ) -> None:
         """Set the corrector setpoint.
 
         Args:
             components: Components to set the corrector setpoint of.
             value: Value to set the corrector to.
         """
-        components.corrector.set_value(components.kick, value)
+        await components.corrector.set_value(components.kick, value)
         log.debug(f"Corrector {components.corrector_name} set value: {value}")
 
-    def save_offsets(
+    async def save_offsets(
         self, pv_names: list[str], folder_path: str, filename: str
     ) -> None:
         """Save the offset values from a list of PVs to a json file.
@@ -660,7 +663,7 @@ class Machine:
         """
         offsets_dict = {}
 
-        offset_vals = caget(pv_names)
+        offset_vals = await caget(pv_names)
 
         for name, offset in zip(pv_names, offset_vals, strict=True):
             offsets_dict[name] = offset
@@ -668,7 +671,7 @@ class Machine:
         with open(os.path.join(folder_path, filename), "w") as outfile:
             json.dump(offsets_dict, outfile)
 
-    def save_and_zero_offsets(self, folder_path: str) -> None:
+    async def save_and_zero_offsets(self, folder_path: str) -> None:
         """Save BCD, Golden and BBA offsets to a file and then zero the BCD and
         Golden offsets.
 
@@ -693,19 +696,21 @@ class Machine:
                 bba_pv_names.append(bba_pv)
 
         # Save offsets to file
-        self.save_offsets(bcd_pv_names, folder_path, DEFAULT_BCD_OFFSETS_FILENAME)
-        self.save_offsets(golden_pv_names, folder_path, DEFAULT_GOLDEN_OFFSETS_FILENAME)
-        self.save_offsets(bba_pv_names, folder_path, DEFAULT_BBA_OFFSETS_FILENAME)
+        await self.save_offsets(bcd_pv_names, folder_path, DEFAULT_BCD_OFFSETS_FILENAME)
+        await self.save_offsets(
+            golden_pv_names, folder_path, DEFAULT_GOLDEN_OFFSETS_FILENAME
+        )
+        await self.save_offsets(bba_pv_names, folder_path, DEFAULT_BBA_OFFSETS_FILENAME)
 
         # Zero offsets
         log.info("Zeroing BCD and Golden Offsets")
-        caput(bcd_pv_names, 0, wait=True)
-        caput(golden_pv_names, 0, wait=True)
+        await caput(bcd_pv_names, 0, wait=True)
+        await caput(golden_pv_names, 0, wait=True)
 
-        Sleep(0.2)
+        await sleep(0.2)
         log.debug("Offsets Zeroed")
 
-    def restore_offsets(
+    async def restore_offsets(
         self, folder_path: str, filenames: list[str] | None = None
     ) -> None:
         """Restore offsets from a file.
@@ -735,9 +740,9 @@ class Machine:
             for key, value in offsets_dict.items():
                 pv_names.append(key)
                 pv_values.append(value)
-            caput(pv_names, pv_values, wait=True)
+            await caput(pv_names, pv_values, wait=True)
 
-        Sleep(0.2)
+        await sleep(0.2)
         log.debug("Offsets Restored")
 
     def get_initial_bba_offsets(self) -> tuple[list[float], list[float]]:

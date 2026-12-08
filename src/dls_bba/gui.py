@@ -3,23 +3,23 @@ import os
 import signal
 import traceback
 from collections.abc import Callable
-from importlib.resources import files
-from pathlib import Path
 from typing import Any
+
+from dls_bba.fbba_gui import Ui_MainWindow
 
 # isort: off
 import matplotlib
-from cothread.cothread import Callback, _QuitEvent
 
 from dls_bba.datatypes import FullResults
 
 matplotlib.use("Qt5Agg")  # noqa: E402
 # isort: on
 
-import cothread  # noqa: E402
-from cothread.catools import FORMAT_CTRL, caget  # noqa: E402
-from PyQt6 import QtCore, uic  # noqa: E402
-from PyQt6.QtWidgets import (  # noqa: E402
+from asyncio import Event, create_task
+
+from aioca import FORMAT_CTRL, caget  # noqa: E402
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QCheckBox,
     QComboBox,
@@ -79,7 +79,7 @@ class Ticker:
         self.__progress = progress
         self.__state = "Idle"
         self.__manual_stop = False
-        cothread.Spawn(self.__ticker)
+        create_task(self.__ticker())
 
     async def __do_tick(self) -> None:
         """Complete ticks for the duration of the process."""
@@ -87,7 +87,7 @@ class Ticker:
             return
 
         self.__set_state("Running")
-        self.__worker.start()
+        await self.__worker.start()
         fraction: float = 1.0
         self.__progress(fraction)
 
@@ -97,11 +97,11 @@ class Ticker:
                 action = await self.wait_for_action_event()
 
             if action == "run":
-                fraction = self.__worker.work()
+                fraction = await self.__worker.work()
                 self.__progress(fraction)
 
         self.__set_state("Complete")
-        self.__worker.finish(self.__manual_stop)
+        await self.__worker.finish(self.__manual_stop)
         if self.__manual_stop:
             log.info("GUI Stop Complete")
             self.__manual_stop = False
@@ -119,11 +119,11 @@ class Ticker:
                 return
 
             try:
-                self.__do_tick()
+                await self.__do_tick()
             except Exception:
                 traceback.print_exc()
                 self.__set_state("Complete")
-                self.__worker.forced_finish()
+                await self.__worker.forced_finish()
                 self.__set_state("Idle")
 
     def __set_state(self, state: str) -> None:
@@ -143,6 +143,7 @@ class Ticker:
         """Raise an action with an action state."""
         self.__action_value = action
         self.__action_event.set()
+
     def start_ticker(self, worker: Worker) -> None:
         """Start the ticker."""
         self.__worker = worker
@@ -200,7 +201,7 @@ class GuiLogger(log.Handler):
         self._main_screen.appendPlainText(self.format(record))
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, Ui_MainWindow):
     """The GUI MainWindow."""
 
     tabWidget: QTabWidget  # noqa: N815
@@ -335,10 +336,10 @@ class MainWindow(QMainWindow):
         msg_box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
-        msg_box.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        msg_box.setWindowModality(Qt.WindowModality.WindowModal)
         return msg_box.exec() == QMessageBox.StandardButton.Yes
 
-    def setup_main_window(self) -> None:
+    async def setup_main_window(self) -> None:
         """Setup the mainwindow and the button interactions."""
         # Methods
         self.method_dropdown.addItems(ALGORITHMS.keys())
@@ -362,31 +363,42 @@ class MainWindow(QMainWindow):
         self.button_single_bba.clicked.connect(self.select_bba_file)
         self.display_single_bba.setPlainText("Not Selected")
         self.plot_bba.clicked.connect(self.plot_bba_folder)
-        self.apply_bba.clicked.connect(self.apply_bba_folder)
-        self.reanalyse_bba.clicked.connect(self.reanalyse_bba_folder)
+        self.apply_bba.clicked.connect(lambda: create_task(self.apply_bba_folder()))
+        self.reanalyse_bba.clicked.connect(
+            lambda: create_task(self.reanalyse_bba_folder())
+        )
         self.reanalyse_bba.setToolTip(
             "Re-generate results files for selected raw data files. Overwrites any "
             "existing results files."
         )
         self.plot_single_bba.clicked.connect(self.plot_bba_file)
-        self.apply_single_bba.clicked.connect(self.apply_bba_file)
+        self.apply_single_bba.clicked.connect(
+            lambda: create_task(self.apply_bba_file())
+        )
 
         # Front page buttons
-        self.button_start.clicked.connect(self.start_ticker)
+        self.button_start.clicked.connect(lambda: create_task(self.start_ticker()))
         self.button_pause.clicked.connect(self.pause_resume_ticker)
         self.button_stop.clicked.connect(lambda: self.stop_ticker(True))
-        self.button_reset.clicked.connect(self.reset_iocs)
+        self.button_reset.clicked.connect(lambda: create_task(self.reset_iocs()))
         self.button_plot_recent.clicked.connect(self.plot_recent)
-        self.button_apply_recent.clicked.connect(self.apply_recent)
+        self.button_apply_recent.clicked.connect(
+            lambda: create_task(self.apply_recent())
+        )
 
         # Configuration options
         self.config_use_feedbacks.clicked.connect(self.use_slow_feedbacks)
         self.config_use_fofb.clicked.connect(self.use_fofb)
-        self.config_ringmode.addItems(self.get_ringmode_options())
-        self.config_load_apply.clicked.connect(self.load_config_file)
-        self.button_restore_offsets.clicked.connect(self.reapply_offsets_file)
+        ringmodes = await self.get_ringmode_options()
+        self.config_ringmode.addItems(ringmodes)
+        self.config_load_apply.clicked.connect(
+            lambda: create_task(self.load_config_file())
+        )
+        self.button_restore_offsets.clicked.connect(
+            lambda: create_task(self.reapply_offsets_file())
+        )
 
-    def start_ticker(self) -> None:
+    async def start_ticker(self) -> None:
         """Start ticker."""
         log.info("GUI Start Pressed")
         if not self.selected:
@@ -397,7 +409,7 @@ class MainWindow(QMainWindow):
         self.button_pause.setText("Pause")
         self.button_stop.setEnabled(True)
         self.lock_unlock_pv.setEnabled(False)
-        self.ticker.start_ticker(self.create_worker())
+        self.ticker.start_ticker(await self.create_worker())
 
     def pause_resume_ticker(self) -> None:
         """Pause / Resume ticker."""
@@ -488,7 +500,7 @@ class MainWindow(QMainWindow):
         """Reset the progress bar to 0."""
         self.progressBar.setValue(0)
 
-    def create_worker(self) -> Worker:
+    async def create_worker(self) -> Worker:
         """Create the worker to perform BBA.
 
         Returns:
@@ -501,7 +513,7 @@ class MainWindow(QMainWindow):
 
         latest_config = self.get_config_from_gui()
 
-        return Worker(
+        return await Worker.create(
             method,
             self.selected,
             self.create_question_box,
@@ -511,9 +523,9 @@ class MainWindow(QMainWindow):
             additional_options=latest_config,
         )
 
-    def reset_iocs(self) -> None:
+    async def reset_iocs(self) -> None:
         """Reset all Corrector IOCS."""
-        cancel_all_oscillations(self.machine.config)
+        await cancel_all_oscillations(self.machine.config)
 
     def use_slow_feedbacks(self) -> None:
         """Maintain valid configuration between both feedback buttons."""
@@ -537,16 +549,16 @@ class MainWindow(QMainWindow):
             self.machine.config["SAVE_PLOTS"],
         )
 
-    def apply_recent(self) -> None:
+    async def apply_recent(self) -> None:
         """Apply the recent data."""
         if self.recent_folder is None:
             self.display_most_recent.clear()
             self.display_most_recent.setText("Cannot apply recent until BBA has run.")
             return
 
-        apply_folder(self.recent_folder, self.machine)
+        await apply_folder(self.recent_folder, self.machine)
 
-    def reapply_offsets_file(self) -> None:
+    async def reapply_offsets_file(self) -> None:
         """Reapply the BPM offsets from the provided file."""
         self.display_restore_offsets.clear()
         file = QFileDialog.getOpenFileName(
@@ -558,10 +570,10 @@ class MainWindow(QMainWindow):
         if file == ("", ""):
             self.display_restore_offsets.setText("No file selected.")
             return
-        apply_offsets_files(file[0], self.machine)
+        await apply_offsets_files(file[0], self.machine)
         self.display_restore_offsets.setText(f"Offsets restored at {get_isotime()}")
 
-    def load_config_file(self) -> None:
+    async def load_config_file(self) -> None:
         """Load and apply the config file to the GUI."""
         self.display_config_load.clear()
         file = QFileDialog.getOpenFileName(
@@ -574,11 +586,11 @@ class MainWindow(QMainWindow):
             self.display_config_load.setText("No file selected.")
             return
         list_file = [file[0]]
-        self.machine.update_config(extra_config_files=list_file)
+        await self.machine.update_config(extra_config_files=list_file)
         self.show_config()
         self.display_config_load.setText(f"Config File Applied at {get_isotime()}")
 
-    def get_ringmode_options(self) -> list[str]:
+    async def get_ringmode_options(self) -> list[str]:
         """Get the current ringmode options from the machine.
         Note: Because we interface with the machine both directly and through
         pytac, we can only use ringmodes that are supported by both.
@@ -587,7 +599,9 @@ class MainWindow(QMainWindow):
             A list of the current ringmodes.
         """
         pytac_ringmodes = available_ringmodes()
-        pv_ringmodes = set(caget("SR-CS-RING-01:MODE", format=FORMAT_CTRL).enums)
+        pv_ringmodes = set(
+            (await caget("SR-CS-RING-01:MODE", format=FORMAT_CTRL)).enums
+        )
         return pytac_ringmodes & pv_ringmodes
 
     def get_config_from_gui(self) -> dict[str, Any]:
@@ -621,8 +635,8 @@ class MainWindow(QMainWindow):
             "SAVE_PLOTS": self.save_plots.isChecked(),
             # Advanced Options
             "RINGMODE": self.config_ringmode.currentText(),
-            "COTHREAD_CONTROL_SYSTEM_TIMEOUT": self.config_ccs_timeout.value(),
-            "COTHREAD_CONTROL_SYSTEM_WAIT_FLAG": self.config_ccs_wait.isChecked(),
+            "CONTROL_SYSTEM_TIMEOUT": self.config_cs_timeout.value(),
+            "CONTROL_SYSTEM_WAIT_FLAG": self.config_cs_wait.isChecked(),
             "MIN_SLOPE_FRACTION": self.config_sbba_min_frac.value(),
             "OUTLIER_FACTOR": self.config_sbba_fit_diff.value(),
             "CENTER_OUTLIER_FACTOR": self.config_sbba_stdev.value(),
@@ -670,8 +684,8 @@ class MainWindow(QMainWindow):
         self.config_reselection.setValue(config["RESELECTION_LIMIT"])
 
         self.config_ringmode.setCurrentText(config["RINGMODE"])
-        self.config_ccs_timeout.setValue(config["COTHREAD_CONTROL_SYSTEM_TIMEOUT"])
-        self.config_ccs_wait.setChecked(config["COTHREAD_CONTROL_SYSTEM_WAIT_FLAG"])
+        self.config_cs_timeout.setValue(config["CONTROL_SYSTEM_TIMEOUT"])
+        self.config_cs_wait.setChecked(config["CONTROL_SYSTEM_WAIT_FLAG"])
         self.config_fofb_executable_path.setText(config["FOFB_EXECUTABLE_PATH"])
         self.config_fofb_max_orbit.setValue(config["FOFB_MAX_ORBIT_MICRONS"])
         self.config_orm_path.setText(config["ORBIT_RESPONSE_MATRIX_PATH"])
@@ -679,32 +693,32 @@ class MainWindow(QMainWindow):
 
         self.display_save_loc.setPlainText(config["SAVE_LOCATION"])
 
-    def reanalyse_bba_folder(self) -> None:
+    async def reanalyse_bba_folder(self) -> None:
         """Re-generate results .mat and .txt files for all rawData in a given folder"""
         if self.loadfolder is None:
             self.display_bba_folder.clear()
             self.display_bba_folder.setPlainText("Please select a folder to apply.")
             return
 
-        analyse_folder(self.loadfolder)
+        await analyse_folder(self.loadfolder)
 
-    def apply_bba_folder(self) -> None:
+    async def apply_bba_folder(self) -> None:
         """Apply all results files in the given folder."""
         if self.loadfolder is None:
             self.display_bba_folder.clear()
             self.display_bba_folder.setPlainText("Please select a folder to apply.")
             return
 
-        apply_folder(self.loadfolder, self.machine)
+        await apply_folder(self.loadfolder, self.machine)
 
-    def apply_bba_file(self) -> None:
+    async def apply_bba_file(self) -> None:
         """Apply the individual BBA results file selected."""
         if self.loadfile is None:
             self.display_single_bba.clear()
             self.display_single_bba.setPlainText("Please select a file to apply.")
             return
 
-        apply_single(self.loadfile, self.machine)
+        await apply_single(self.loadfile, self.machine)
 
     def plot_bba_file(self) -> None:
         """Plot the individual BBA results file selected."""
@@ -813,7 +827,7 @@ class MainWindow(QMainWindow):
         self.pv_selection.addItems(self.last_list)
         for i in range(self.pv_selection.count()):
             it = self.pv_selection.item(i)
-            it.setFlags(it.flags() | QtCore.Qt.ItemFlag.ItemIsEnabled)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEnabled)
             if it.text() in self.selected:
                 it.setSelected(True)
 
@@ -832,7 +846,7 @@ class MainWindow(QMainWindow):
         self.pv_selection.addItems(temp_selected)
         for i in range(self.pv_selection.count()):
             it = self.pv_selection.item(i)
-            it.setFlags(it.flags() & ~QtCore.Qt.ItemFlag.ItemIsEnabled)
+            it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
 
     def select_options(self) -> bool:
         """Select options and find the correct element names where needed.
@@ -905,9 +919,12 @@ class MainWindow(QMainWindow):
     @override
     def closeEvent(self, event=None) -> None:
         """Signal the close event."""
+        create_task(self.close_gui())
+
+    async def close_gui(self) -> None:
         if self.ticker.state != "Idle":
             log.critical("Force Closed.")
-            cancel_all_oscillations(self.machine.config)
+            await cancel_all_oscillations(self.machine.config)
             log.critical(
                 "Golden Orbit and BCD offsets not reapplied to BPMs. Please reapply"
                 " manually."
@@ -917,17 +934,9 @@ class MainWindow(QMainWindow):
         log.info("Exited.")
 
 
-def start_gui() -> None:
+async def start_gui() -> None:
     """Start the GUI."""
-    _qapp = cothread.iqt()  # noqa
-    window = MainWindow()
+    window = await MainWindow.create()
     window.show()
-    # cothread.WaitForQuit()
 
-    def graceful_exit() -> None:
-        """When closed, trigger a close event."""
-        window.closeEvent()
-        _QuitEvent.Signal()
-
-    signal.signal(signal.SIGINT, lambda signum, frame: Callback(graceful_exit))
-    _QuitEvent.Wait()
+    signal.signal(signal.SIGINT, lambda signum, frame: window.closeEvent())

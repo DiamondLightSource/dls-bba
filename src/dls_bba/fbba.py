@@ -1,9 +1,9 @@
 import logging as log
+from asyncio import sleep
 from math import ceil
 from typing import Any
 
 import numpy as np
-from cothread import Sleep
 
 from dls_bba.algorithm import Algorithm
 from dls_bba.components import Components
@@ -34,7 +34,7 @@ class FastBBA(Algorithm):
         """
         super().__init__(machine)
 
-    def run(self, components_pair: list[Components]) -> RawData | None:
+    async def run(self, components_pair: list[Components]) -> RawData | None:
         """The Fast BBA Process.
 
         Args:
@@ -49,7 +49,7 @@ class FastBBA(Algorithm):
         metadata.update(config)
         metadata["method"] = "FastBBA"
         metadata["isotime"] = get_isotime()
-        metadata["enabled_bpms"] = self._machine.get_enabled_bpms()
+        metadata["enabled_bpms"] = await self._machine.get_enabled_bpms()
         metadata["bpm_name"] = components_pair[0].bpm_name
         metadata["bpm_index"] = components_pair[0].bpm_index
         decimated: bool = config["DECIMATED"]
@@ -60,7 +60,7 @@ class FastBBA(Algorithm):
             for quadrupole, quad_name in zip(
                 components.quadrupoles, components.quadrupoles_names, strict=True
             ):
-                self._check_and_wait_pause_status()
+                await self._check_and_wait_pause_status()
                 if self._check_stop_status():
                     return None
 
@@ -71,7 +71,7 @@ class FastBBA(Algorithm):
                     quad_low,
                     quad_sp,
                     quad_step,
-                ) = self.calculate_quad_setpoints(quadrupole)
+                ) = await self.calculate_quad_setpoints(quadrupole)
 
                 corr_kick = self._machine.corrector_kick(components)
 
@@ -84,17 +84,19 @@ class FastBBA(Algorithm):
                         quad_sp,
                         quad_step,
                     ],
-                    "corrector_sp": self._machine.get_corrector_setpoint(components),
+                    "corrector_sp": await self._machine.get_corrector_setpoint(
+                        components
+                    ),
                     "corrector_kick": corr_kick,
                 }
 
                 # Always overshoot the high quad step and work down and keep direction
                 # consistent to mitigate unwanted hysteresis effects.
                 # FYI correctors are significantly less prone to hysteresis effects.
-                self._machine.set_quad_setpoint(quadrupole, quad_start, True)
+                await self._machine.set_quad_setpoint(quadrupole, quad_start, True)
                 # Give Cell 2 DDBA magnets more time to ramp.
                 if "SR02" in quad_name:
-                    Sleep(1)
+                    await sleep(1)
 
                 # Setup Oscillations
                 frequency = config[f"{components.axis.upper()}_FREQUENCY"]
@@ -105,8 +107,8 @@ class FastBBA(Algorithm):
                 quad_lag = int(quad_lag_s * TICKS_PER_SECOND)
 
                 log.info("Quadrupole to High Setpoint")
-                self._machine.set_quad_setpoint(quadrupole, quad_high)
-                Sleep(quad_lag_s / 2)
+                await self._machine.set_quad_setpoint(quadrupole, quad_high)
+                await sleep(quad_lag_s / 2)
 
                 now = get_timestamp(decimated)
                 high_start = now + NETWORK_LAG
@@ -120,15 +122,17 @@ class FastBBA(Algorithm):
                 exc_low = Excitation(self._machine, components, osc, low_start)
                 # Sleep for first excitation. SAFETY_NET ensures that we don't start
                 # moving the quad before the excitation has finished.
-                excite((exc_high,))
-                Sleep((NETWORK_LAG + exc_high.count + SAFETY_NET) / TICKS_PER_SECOND)
+                await excite((exc_high,))
+                await sleep(
+                    (NETWORK_LAG + exc_high.count + SAFETY_NET) / TICKS_PER_SECOND
+                )
                 # Move quad from high to low
                 log.info("Quadrupole to Low Setpoint")
-                self._machine.set_quad_setpoint(quadrupole, quad_low)
+                await self._machine.set_quad_setpoint(quadrupole, quad_low)
                 # Set up second excitation
-                excite((exc_low,))
+                await excite((exc_low,))
                 # This will block until all data has been retrieved.
-                fa_data = fa_buffer.get_data()
+                fa_data = await fa_buffer.get_data()
                 exc_data = (exc_high, exc_low)
                 selected_data = self.select_data(
                     fa_data, components.axis, exc_data, decimated
@@ -139,8 +143,8 @@ class FastBBA(Algorithm):
                 rawdata[quad_name][components.axis] = QuadStrength(*selected_data)
 
                 log.info("Reset Quadrupole Setpoint")
-                self._machine.set_quad_setpoint(quadrupole, quad_sp)
-                Sleep(quad_lag_s / 2)
+                await self._machine.set_quad_setpoint(quadrupole, quad_sp)
+                await sleep(quad_lag_s / 2)
 
         return RawData(rawdata, metadata)
 
