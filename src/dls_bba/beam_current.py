@@ -8,17 +8,20 @@ from dls_bba.machine import Machine
 class BeamCurrentCheck:
     """A class to check the beam current and top-up if necessary."""
 
-    def __init__(
-        self, machine: Machine, question_callback: Callable[[str], bool]
-    ) -> None:
+    @classmethod
+    async def create(
+        cls, machine: Machine, question_callback: Callable[[str], bool]
+    ) -> "BeamCurrentCheck":
         """Initialise the class and store the initial beam current.
 
         Args:
             machine: The machine object.
         """
+        self = cls()
         self._machine = machine
         self.question_callback = question_callback
-        self._store_initial_current()
+        await self._store_initial_current()
+        return self
 
     def _store_initial_current(self) -> None:
         """Store the initial beam current."""

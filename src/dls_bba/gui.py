@@ -256,8 +256,8 @@ class MainWindow(QMainWindow):
 
     # Advanced Options
     config_ringmode: QComboBox
-    config_ccs_timeout: QDoubleSpinBox
-    config_ccs_wait: QCheckBox
+    config_cs_timeout: QDoubleSpinBox
+    config_cs_wait: QCheckBox
     config_fofb_executable_path: QTextEdit
     config_fofb_max_orbit: QDoubleSpinBox
     config_orm_path: QTextEdit
@@ -283,11 +283,29 @@ class MainWindow(QMainWindow):
     def __init__(self, *args, **kwargs) -> None:
         """Setup the GUI."""
         super().__init__(*args, **kwargs)
-        ui_file = Path(files("dls_bba").joinpath(UI_FILENAME))  # type: ignore
-        uic.loadUi(ui_file, self)
+        self.setupUi(self)
+        self.modes: dict[str, list[list[str] | dict[str, list[str]]]]
+        self.recent_folder: str | None = None
+        self.last_list: list[str] | None = None
+        self.selection_strings: list[str] | None = None
+        self.selected: list[str] | str | None = None
+        self.loadfolder: str | None = None
+        self.loadfile: str | None = None
+        self.selected_toggle: int = 0
+        self.tmp_single_filepath: str | None = None
+        self.logger = GuiLogger(self.main_screen)
+        self.ticker = Ticker(self.ticker_update, self.progress)
+        self.reset_progressbar()
+        self.tabWidget.setCurrentIndex(0)
 
-        self.machine = Machine()
-        self.modes: dict[str, list[list[str] | dict[str, list[str]]]] = {
+        # Mode Selection
+        self.options: dict[str, list[str]] | list[str] | None = None
+
+    @classmethod
+    async def create(cls):
+        self = cls()
+        self.machine = await Machine.create()
+        self.modes = {
             "Whole Machine": [["Whole Machine"], self.machine.bpms_names],
             "Cells": [
                 list(self.machine.cell_dictionary.keys()),
@@ -297,23 +315,9 @@ class MainWindow(QMainWindow):
             "Quadrupoles": [self.machine.quads_names, self.machine.quads_names],
             "PSPs": [["All PSPs"], self.machine.psps],
         }
-        self.recent_folder: str | None = None
-        self.last_list: list[str] | None = None
-        self.selection_strings: list[str] | None = None
-        self.selected: list[str] | str | None = None
-        self.loadfolder: str | None = None
-        self.loadfile: str | None = None
-        self.selected_toggle: int = 0
-        self.tmp_single_filepath: str | None = None
-        self.setup_main_window()
+        await self.setup_main_window()
         self.show_config()
-        self.logger = GuiLogger(self.main_screen)
-        self.ticker = Ticker(self.ticker_update, self.progress)
-        self.reset_progressbar()
-        self.tabWidget.setCurrentIndex(0)
-
-        # Mode Selection
-        self.options: dict[str, list[str]] | list[str] | None = None
+        return self
 
     def create_question_box(self, msg: str) -> bool:
         """Create a question box for the GUI.

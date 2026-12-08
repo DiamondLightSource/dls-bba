@@ -71,19 +71,22 @@ def _retry_command(num_tries, excp_type):
 class Machine:
     """The Machine class is the main interface to the machine."""
 
-    def __init__(
-        self,
+    @classmethod
+    async def create(
+        cls,
         extra_config_files: list[Any] | None = None,
         overrides: dict[str, Any] | None = None,
-    ) -> None:
+    ):
         """Initialise the Machine class.
 
         Args:
             extra_config_files: List of extra configuration files to load.
             overrides: Dictionary of configuration overrides.
         """
+        self = cls()
         self._load_config(extra_config_files, overrides)
-        self._load_lattice_and_ringmode_elements()
+        await self._load_lattice_and_ringmode_elements()
+        return self
 
     def _load_config(
         self,
